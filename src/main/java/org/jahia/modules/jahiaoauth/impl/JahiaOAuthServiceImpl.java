@@ -178,11 +178,7 @@ public class JahiaOAuthServiceImpl implements JahiaOAuthService {
                         logger.debug(responseJson.toString());
                     }
 
-                    // Store in a simple map the results by properties as mapped in the connector
-                    propertiesResult.putAll(getPropertiesResult(connectorService, responseJson));
-
-                    // Enhance properties with custom mapping that may be configured in mappers
-                    propertiesResult.putAll(getEnhancedPropertiesForMappers(propertiesResult, config, responseJson));
+                    addUserInfoProperties(connectorService, config, responseJson, propertiesResult);
                 } catch (Exception e) {
                     logger.error("Did not received expected json, response message was: {} and response body was: {}",
                             response.getMessage(), response.getBody());
@@ -201,6 +197,8 @@ public class JahiaOAuthServiceImpl implements JahiaOAuthService {
         }
 
         try {
+            // After the UserInfo responses, so that a UserInfo value wins over the ID token's
+            addIdTokenProperties(config, accessToken, propertiesResult);
             addTokensData(config.getConnectorName(), accessToken, propertiesResult, config.getSiteKey());
 
             // Get Mappers
@@ -215,6 +213,42 @@ public class JahiaOAuthServiceImpl implements JahiaOAuthService {
         } catch (Exception e) {
             throw new JahiaOAuthException("Something when wrong in OAuth with config " + config.getConnectorName(), e);
         }
+    }
+
+    void addUserInfoProperties(ConnectorService connectorService, ConnectorConfig config, JSONObject responseJson,
+                               Map<String, Object> propertiesResult) throws JSONException {
+        // Store in a simple map the results by properties as mapped in the connector
+        propertiesResult.putAll(getPropertiesResult(connectorService, responseJson));
+
+        // Enhance properties with custom mapping that may be configured in mappers
+        propertiesResult.putAll(getEnhancedPropertiesForMappers(propertiesResult, config, responseJson));
+    }
+
+    /**
+     * Adds the claims of the OpenID ID token that the mappings name and that the properties do not hold yet.
+     * An array becomes a {@link List} and an object a {@link Map}, as a JSONPath result gives them.
+     */
+    void addIdTokenProperties(ConnectorConfig config, OAuth2AccessToken accessToken, Map<String, Object> propertiesResult) {
+        if (!(accessToken instanceof OpenIdOAuth2AccessToken)) {
+            return;
+        }
+        String idToken = ((OpenIdOAuth2AccessToken) accessToken).getOpenIdToken();
+        refuseUnsignedJws(idToken);
+        JSONObject claims = IdTokenClaims.read(idToken, config.getProperty(JahiaOAuthConstants.PROPERTY_API_KEY));
+        if (claims != null) {
+            getEnhancedPropertiesForMappers(propertiesResult, config, claims)
+                    .forEach((name, value) -> propertiesResult.put(name, toJavaValue(value)));
+        }
+    }
+
+    private static Object toJavaValue(Object value) {
+        if (value instanceof JSONArray) {
+            return ((JSONArray) value).toList();
+        }
+        if (value instanceof JSONObject) {
+            return ((JSONObject) value).toMap();
+        }
+        return value;
     }
 
     Map<String, Object> extractAccessTokenData(OAuth2AccessToken accessToken) {
